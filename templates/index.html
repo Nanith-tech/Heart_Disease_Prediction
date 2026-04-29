@@ -1,0 +1,107 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>CardioScreen | Heart Risk Assessment</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}">
+</head>
+<body>
+    <div class="ambient ambient-a"></div>
+    <div class="ambient ambient-b"></div>
+
+    <main class="page">
+        <header class="hero reveal">
+            <div class="hero-copy">
+                <span class="pill">Preventive Cardiac Screening</span>
+                <h1>Heart Risk Assessment for Everyday Patients</h1>
+                <p>
+                    Answer a short, simple questionnaire. Behind the scenes, the app maps your answers to clinical
+                    features and predicts whether heart disease risk may be present.
+                </p>
+            </div>
+            <div class="hero-panel">
+                <div class="stat"><span>Questions</span><strong>{{ questions|length }}</strong></div>
+                <div class="stat"><span>Prediction</span><strong>Binary Risk</strong></div>
+                <div class="stat"><span>Model Selection</span><strong>Automatic</strong></div>
+            </div>
+        </header>
+
+        <section class="form-card reveal delay-1">
+            <div class="section-head">
+                <h2>Patient Questionnaire</h2>
+                <p>Please answer honestly for better screening accuracy.</p>
+            </div>
+
+            {% if not model_ready %}
+            <div class="alert">
+                Model not found. Run <code>python train_model.py</code> before using predictions.
+            </div>
+            {% endif %}
+
+            <form action="/predict" method="post" class="assessment-form" id="assessment-form">
+                {% for q in questions %}
+                <article class="question-card">
+                    <label for="{{ q.name }}">{{ loop.index }}. {{ q.label }}</label>
+
+                    {% if q.ui == "range" %}
+                    <div class="range-wrap">
+                        <input
+                            type="range"
+                            name="{{ q.name }}"
+                            id="{{ q.name }}"
+                            min="{{ q.min }}"
+                            max="{{ q.max }}"
+                            step="{{ q.step }}"
+                            value="{{ q.default }}"
+                            data-output="{{ q.name }}_value"
+                            required
+                        >
+                        <div class="range-value"><span id="{{ q.name }}_value">{{ q.default }}</span> {{ q.unit }}</div>
+                    </div>
+                    {% elif q.ui == "radio" %}
+                    <div class="radio-group">
+                        {% for value, text in q.options %}
+                        <label class="radio-item">
+                            <input type="radio" name="{{ q.name }}" value="{{ value }}" {% if loop.first %}checked{% endif %}>
+                            <span>{{ text }}</span>
+                        </label>
+                        {% endfor %}
+                    </div>
+                    {% else %}
+                    <select name="{{ q.name }}" id="{{ q.name }}" required>
+                        <option value="" selected disabled>Select an option</option>
+                        {% for value, text in q.options %}
+                        <option value="{{ value }}">{{ text }}</option>
+                        {% endfor %}
+                    </select>
+                    {% endif %}
+
+                    <p class="helper">{{ q.helper }}</p>
+                </article>
+                {% endfor %}
+
+                <button class="btn-primary" type="submit" id="predict-btn">
+                    <span class="btn-text">Check Heart Risk</span>
+                    <span class="spinner" aria-hidden="true"></span>
+                </button>
+            </form>
+        </section>
+
+        <section class="tips reveal delay-2">
+            <h3>Important</h3>
+            <ul>
+                {% for hint in hints %}
+                <li>{{ hint }}</li>
+                {% endfor %}
+            </ul>
+        </section>
+    </main>
+
+    <footer class="footer">CardioScreen ML Demo | Flask + scikit-learn</footer>
+    <script src="{{ url_for('static', filename='js/script.js') }}"></script>
+</body>
+</html>

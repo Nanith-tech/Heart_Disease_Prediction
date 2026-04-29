@@ -1,0 +1,91 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Assessment Result | CardioScreen</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}">
+</head>
+<body>
+    <div class="ambient ambient-a"></div>
+    <div class="ambient ambient-b"></div>
+
+    <main class="page">
+        <section class="result-card reveal">
+            <span class="pill">Assessment Summary</span>
+            <h1>{{ prediction }}</h1>
+            <p class="subtitle">Estimated Risk: <strong>{{ confidence }}%</strong> | <strong>{{ risk_level }}</strong></p>
+
+            <div class="risk-banner {% if risk_level == 'High Risk' %}high{% elif risk_level == 'Moderate Risk' %}moderate{% else %}low{% endif %}">
+                {% if risk_level == "High Risk" %}
+                Risk signals are strong in your questionnaire profile. Please consult a cardiologist soon.
+                {% elif risk_level == "Moderate Risk" %}
+                Some risk indicators were detected. Consider a clinical check-up and lifestyle improvements.
+                {% else %}
+                Current profile indicates lower risk, but regular preventive checkups are still important.
+                {% endif %}
+            </div>
+
+            <div class="metric-grid">
+                <div class="metric"><span>Best Model</span><strong>{{ model_name }}</strong></div>
+                <div class="metric"><span>Accuracy</span><strong>{{ (metrics.test_accuracy * 100) | round(2) }}%</strong></div>
+                <div class="metric"><span>Precision</span><strong>{{ (metrics.precision * 100) | round(2) }}%</strong></div>
+                <div class="metric"><span>Recall</span><strong>{{ (metrics.recall * 100) | round(2) }}%</strong></div>
+                <div class="metric"><span>F1 Score</span><strong>{{ (metrics.f1 * 100) | round(2) }}%</strong></div>
+            </div>
+
+            <div class="progress-block">
+                <div class="progress-label"><span>Estimated Risk</span><span>{{ confidence }}%</span></div>
+                <div class="progress-track">
+                    <div class="progress-fill {% if risk_level == 'High Risk' %}high{% elif risk_level == 'Moderate Risk' %}moderate{% else %}low{% endif %}" style="width: {{ confidence }}%;"></div>
+                </div>
+            </div>
+
+            <section class="recommendations">
+                <h3>Health Recommendations</h3>
+                <ul>
+                    <li>Track blood pressure, blood sugar, and cholesterol regularly.</li>
+                    <li>Aim for at least 30 minutes of brisk walking most days.</li>
+                    <li>Reduce smoking, alcohol excess, processed foods, and late-night overeating.</li>
+                    <li>Discuss this screening result with a qualified clinician.</li>
+                </ul>
+            </section>
+
+            <section class="recommendations">
+                <h3>Model Comparison (Auto Evaluation)</h3>
+                <div class="table-wrap">
+                    <table>
+                        <thead>
+                            <tr>
+                                <th>Model</th>
+                                <th>Accuracy</th>
+                                <th>Precision</th>
+                                <th>Recall</th>
+                                <th>F1</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            {% for name, values in all_metrics.items() %}
+                            <tr {% if name == model_name %}class="best-row"{% endif %}>
+                                <td>{{ name }}</td>
+                                <td>{{ (values.test_accuracy * 100) | round(2) }}%</td>
+                                <td>{{ (values.precision * 100) | round(2) }}%</td>
+                                <td>{{ (values.recall * 100) | round(2) }}%</td>
+                                <td>{{ (values.f1 * 100) | round(2) }}%</td>
+                            </tr>
+                            {% endfor %}
+                        </tbody>
+                    </table>
+                </div>
+            </section>
+
+            <a class="btn-secondary" href="/">Run Another Assessment</a>
+        </section>
+    </main>
+
+    <footer class="footer">CardioScreen ML Demo | Educational Use Only</footer>
+</body>
+</html>
