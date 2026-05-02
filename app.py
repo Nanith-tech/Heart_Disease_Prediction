@@ -68,9 +68,9 @@ def map_questionnaire_to_model_features(answers: dict[str, str]) -> dict[str, fl
 
 
 def risk_level(probability: float) -> str:
-    if probability < 0.35:
+    if probability <= 0.35:
         return "Low Risk"
-    if probability < 0.7:
+    if probability <= 0.70:
         return "Moderate Risk"
     return "High Risk"
 
@@ -100,6 +100,7 @@ def predict_route():
         model_name=model_name,
         metrics=metrics,
         all_metrics=model_bundle["metrics"],
+        feature_importance=model_bundle.get("feature_importance", []),
         questions=QUESTIONNAIRE,
     )
 

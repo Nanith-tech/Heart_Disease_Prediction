@@ -4,12 +4,11 @@ from pathlib import Path
 import joblib
 import numpy as np
 import pandas as pd
+from scipy.stats import randint, uniform
 from sklearn.compose import ColumnTransformer
-from sklearn.ensemble import RandomForestClassifier
 from sklearn.impute import SimpleImputer
-from sklearn.neighbors import KNeighborsClassifier
 from sklearn.linear_model import LogisticRegression
-from sklearn.tree import DecisionTreeClassifier
+from sklearn.ensemble import RandomForestClassifier
 from sklearn.metrics import (
     accuracy_score,
     classification_report,
@@ -17,10 +16,22 @@ from sklearn.metrics import (
     f1_score,
     precision_score,
     recall_score,
+    roc_auc_score,
 )
-from sklearn.model_selection import train_test_split, cross_val_score
+from sklearn.model_selection import (
+    train_test_split,
+    StratifiedKFold,
+    RandomizedSearchCV,
+)
 from sklearn.pipeline import Pipeline
-from sklearn.preprocessing import StandardScaler
+from sklearn.preprocessing import OneHotEncoder, StandardScaler
+
+try:
+    from xgboost import XGBClassifier
+except ImportError as exc:
+    raise ImportError(
+        "xgboost is required. Install dependencies from requirements.txt first."
+    ) from exc
 
 
 FEATURE_COLUMNS = [
@@ -43,10 +54,7 @@ TARGET_COLUMN_CANDIDATES = ["target", "output", "num", "HeartDisease", "heart_di
 def load_dataset(csv_path: str | Path) -> pd.DataFrame:
     path = Path(csv_path)
     if not path.exists():
-        raise FileNotFoundError(
-            f"Dataset not found at {path}. Put a heart disease CSV there first."
-        )
-
+        raise FileNotFoundError(f"Dataset not found at {path}.")
     df = pd.read_csv(path)
     df.columns = [c.strip() for c in df.columns]
     return df
@@ -64,37 +72,30 @@ def standardize_target(series: pd.Series) -> pd.Series:
 
 
 def prepare_data(df: pd.DataFrame) -> tuple[pd.DataFrame, pd.Series]:
-    df = df.copy()
-
-    target_col = None
-    for candidate in TARGET_COLUMN_CANDIDATES:
-        if candidate in df.columns:
-            target_col = candidate
-            break
+    target_col = next((c for c in TARGET_COLUMN_CANDIDATES if c in df.columns), None)
     if target_col is None:
-        raise ValueError(
-            f"Target column not found. Expected one of: {TARGET_COLUMN_CANDIDATES}"
-        )
+        raise ValueError(f"Target column not found. Expected one of {TARGET_COLUMN_CANDIDATES}.")
 
     missing = [c for c in FEATURE_COLUMNS if c not in df.columns]
     if missing:
-        raise ValueError(
-            "Dataset is missing required columns: "
-            + ", ".join(missing)
-            + ".\nUse the standard heart disease CSV schema."
-        )
+        raise ValueError(f"Dataset missing required feature columns: {', '.join(missing)}")
 
     X = df[FEATURE_COLUMNS].copy()
-    y = standardize_target(df[target_col])
 
-    valid = y.notna()
-    X = X.loc[valid].reset_index(drop=True)
-    y = y.loc[valid].reset_index(drop=True)
+    # Keep schema robust when larger cleaned datasets still contain string-like values.
+    for col in X.columns:
+        X[col] = pd.to_numeric(X[col], errors="coerce")
+
+    y = standardize_target(df[target_col])
+    valid_rows = y.notna()
+    X = X.loc[valid_rows].reset_index(drop=True)
+    y = y.loc[valid_rows].reset_index(drop=True)
     return X, y
 
 
-def build_pipelines() -> dict[str, Pipeline]:
-    numeric_features = FEATURE_COLUMNS
+def build_preprocessor(X: pd.DataFrame) -> tuple[ColumnTransformer, list[str], list[str]]:
+    numeric_features = [c for c in X.columns if pd.api.types.is_numeric_dtype(X[c])]
+    categorical_features = [c for c in X.columns if c not in numeric_features]
 
     preprocessor = ColumnTransformer(
         transformers=[
@@ -107,39 +108,111 @@ def build_pipelines() -> dict[str, Pipeline]:
                     ]
                 ),
                 numeric_features,
-            )
+            ),
+            (
+                "cat",
+                Pipeline(
+                    steps=[
+                        ("imputer", SimpleImputer(strategy="most_frequent")),
+                        ("onehot", OneHotEncoder(handle_unknown="ignore")),
+                    ]
+                ),
+                categorical_features,
+            ),
         ],
         remainder="drop",
     )
+    return preprocessor, numeric_features, categorical_features
 
-    models = {
-        "Logistic Regression": LogisticRegression(max_iter=2000, solver="liblinear"),
-        "Random Forest": RandomForestClassifier(
-            n_estimators=300,
-            random_state=42,
-            max_depth=None,
-            min_samples_split=2,
-        ),
-        "KNN": KNeighborsClassifier(n_neighbors=9, weights="distance"),
-        "Decision Tree": DecisionTreeClassifier(
-            random_state=42,
-            max_depth=6,
-            min_samples_leaf=8,
-        ),
+
+def get_model_spaces(preprocessor: ColumnTransformer) -> dict[str, dict]:
+    return {
+        "Logistic Regression": {
+            "pipeline": Pipeline(
+                steps=[
+                    ("preprocess", preprocessor),
+                    ("model", LogisticRegression(max_iter=3000, solver="liblinear")),
+                ]
+            ),
+            "params": {
+                "model__C": uniform(0.05, 6.0),
+                "model__penalty": ["l1", "l2"],
+            },
+            "n_iter": 20,
+        },
+        "Random Forest": {
+            "pipeline": Pipeline(
+                steps=[
+                    ("preprocess", preprocessor),
+                    ("model", RandomForestClassifier(random_state=42)),
+                ]
+            ),
+            "params": {
+                "model__n_estimators": randint(200, 700),
+                "model__max_depth": [4, 6, 8, 10, None],
+                "model__min_samples_split": randint(2, 16),
+                "model__min_samples_leaf": randint(1, 8),
+                "model__max_features": ["sqrt", "log2", None],
+            },
+            "n_iter": 30,
+        },
+        "XGBoost": {
+            "pipeline": Pipeline(
+                steps=[
+                    ("preprocess", preprocessor),
+                    (
+                        "model",
+                        XGBClassifier(
+                            random_state=42,
+                            objective="binary:logistic",
+                            eval_metric="logloss",
+                            n_jobs=-1,
+                        ),
+                    ),
+                ]
+            ),
+            "params": {
+                "model__n_estimators": randint(200, 700),
+                "model__max_depth": randint(3, 9),
+                "model__learning_rate": uniform(0.02, 0.28),
+                "model__subsample": uniform(0.6, 0.4),
+                "model__colsample_bytree": uniform(0.6, 0.4),
+                "model__min_child_weight": randint(1, 10),
+                "model__reg_lambda": uniform(0.3, 2.7),
+            },
+            "n_iter": 35,
+        },
     }
 
-    pipelines = {}
-    for name, model in models.items():
-        pipelines[name] = Pipeline(
-            steps=[
-                ("preprocess", preprocessor),
-                ("model", model),
-            ]
-        )
-    return pipelines
+
+def _safe_predict_proba(model: Pipeline, X: pd.DataFrame) -> np.ndarray:
+    if hasattr(model, "predict_proba"):
+        return model.predict_proba(X)[:, 1]
+    pred = model.predict(X)
+    return pred.astype(float)
 
 
-def evaluate_models(X: pd.DataFrame, y: pd.Series) -> tuple[str, dict, Pipeline]:
+def feature_importance_from_pipeline(pipeline: Pipeline, X_columns: list[str]) -> list[dict]:
+    model = pipeline.named_steps["model"]
+
+    # Since feature set is mostly numeric and fixed, this keeps interpretation simple.
+    if hasattr(model, "feature_importances_"):
+        importances = model.feature_importances_
+    elif hasattr(model, "coef_"):
+        importances = np.abs(model.coef_[0])
+    else:
+        return []
+
+    importance_pairs = []
+    for idx, feature in enumerate(X_columns):
+        if idx < len(importances):
+            importance_pairs.append((feature, float(importances[idx])))
+
+    importance_pairs.sort(key=lambda x: x[1], reverse=True)
+    return [{"feature": k, "importance": v} for k, v in importance_pairs]
+
+
+def evaluate_models(X: pd.DataFrame, y: pd.Series) -> tuple[str, dict, Pipeline, list[dict]]:
     X_train, X_test, y_train, y_test = train_test_split(
         X,
         y,
@@ -148,44 +221,65 @@ def evaluate_models(X: pd.DataFrame, y: pd.Series) -> tuple[str, dict, Pipeline]
         stratify=y,
     )
 
-    pipelines = build_pipelines()
-    results = {}
-    best_name = None
-    best_score = -1.0
-    best_model = None
+    preprocessor, _, _ = build_preprocessor(X_train)
+    model_spaces = get_model_spaces(preprocessor)
+    cv = StratifiedKFold(n_splits=5, shuffle=True, random_state=42)
 
-    for name, pipe in pipelines.items():
-        cv_scores = cross_val_score(pipe, X_train, y_train, cv=5, scoring="accuracy")
-        pipe.fit(X_train, y_train)
-        pred = pipe.predict(X_test)
+    results: dict[str, dict] = {}
+    best_name = ""
+    best_model: Pipeline | None = None
+    best_roc_auc = -1.0
+
+    for name, cfg in model_spaces.items():
+        search = RandomizedSearchCV(
+            estimator=cfg["pipeline"],
+            param_distributions=cfg["params"],
+            n_iter=cfg["n_iter"],
+            scoring="roc_auc",
+            n_jobs=-1,
+            cv=cv,
+            refit=True,
+            random_state=42,
+            verbose=0,
+        )
+        search.fit(X_train, y_train)
+
+        tuned_model = search.best_estimator_
+        y_pred = tuned_model.predict(X_test)
+        y_proba = _safe_predict_proba(tuned_model, X_test)
 
         metrics = {
-            "cv_accuracy_mean": float(np.mean(cv_scores)),
-            "cv_accuracy_std": float(np.std(cv_scores)),
-            "test_accuracy": float(accuracy_score(y_test, pred)),
-            "precision": float(precision_score(y_test, pred, zero_division=0)),
-            "recall": float(recall_score(y_test, pred, zero_division=0)),
-            "f1": float(f1_score(y_test, pred, zero_division=0)),
-            "confusion_matrix": confusion_matrix(y_test, pred).tolist(),
+            "cv_roc_auc_mean": float(search.best_score_),
+            "test_accuracy": float(accuracy_score(y_test, y_pred)),
+            "precision": float(precision_score(y_test, y_pred, zero_division=0)),
+            "recall": float(recall_score(y_test, y_pred, zero_division=0)),
+            "f1": float(f1_score(y_test, y_pred, zero_division=0)),
+            "roc_auc": float(roc_auc_score(y_test, y_proba)),
+            "best_params": search.best_params_,
+            "confusion_matrix": confusion_matrix(y_test, y_pred).tolist(),
             "classification_report": classification_report(
-                y_test, pred, zero_division=0, output_dict=True
+                y_test, y_pred, zero_division=0, output_dict=True
             ),
         }
         results[name] = metrics
 
-        score = metrics["cv_accuracy_mean"]
-        if score > best_score:
-            best_score = score
+        score = metrics["roc_auc"]
+        if score > best_roc_auc:
+            best_roc_auc = score
             best_name = name
-            best_model = pipe
+            best_model = tuned_model
 
-    return best_name, results, best_model
+    if best_model is None:
+        raise RuntimeError("No model was selected during evaluation.")
+
+    importance = feature_importance_from_pipeline(best_model, FEATURE_COLUMNS)
+    return best_name, results, best_model, importance
 
 
 def train_and_save(csv_path: str | Path, model_dir: str | Path = "artifacts") -> dict:
     df = load_dataset(csv_path)
     X, y = prepare_data(df)
-    best_name, results, best_model = evaluate_models(X, y)
+    best_name, results, best_model, importance = evaluate_models(X, y)
 
     model_dir = Path(model_dir)
     model_dir.mkdir(parents=True, exist_ok=True)
@@ -196,14 +290,17 @@ def train_and_save(csv_path: str | Path, model_dir: str | Path = "artifacts") ->
         "feature_columns": FEATURE_COLUMNS,
         "best_model_name": best_name,
         "metrics": results,
+        "feature_importance": importance,
     }
     joblib.dump(bundle, model_path)
+
     return {
         "model_path": str(model_path),
         "best_model_name": best_name,
         "metrics": results,
-        "rows_used": int(len(df)),
+        "rows_used": int(len(X)),
         "feature_columns": FEATURE_COLUMNS,
+        "feature_importance": importance,
     }
 
 
@@ -220,7 +317,7 @@ def predict(bundle, row: dict) -> tuple[int, float]:
     model = bundle["model"]
     feature_columns = bundle["feature_columns"]
     df = pd.DataFrame([row], columns=feature_columns)
-    proba = model.predict_proba(df)[0][1] if hasattr(model, "predict_proba") else None
-    pred = int(model.predict(df)[0])
-    confidence = float(proba) if proba is not None else 0.0
-    return pred, confidence
+    proba = model.predict_proba(df)[0][1] if hasattr(model, "predict_proba") else 0.0
+    pred = int(proba >= 0.5)
+    return pred, float(proba)
+
